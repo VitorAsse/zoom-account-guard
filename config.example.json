@@ -1,0 +1,20 @@
+{
+  "language": "en",
+  "accounts": [
+    {
+      "name": "Job A",
+      "email": "me@company-a.com",
+      "color": "#2D8CFF",
+      "domains": ["company-a.zoom.us"],
+      "meetingIds": []
+    },
+    {
+      "name": "Job B",
+      "email": "me@company-b.com",
+      "color": "#F26B3A",
+      "domains": ["company-b.zoom.us"],
+      "meetingIds": ["81234567890"]
+    }
+  ],
+  "nextHandler": ""
+}
