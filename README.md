@@ -6,7 +6,7 @@
 
 Zoom Account Guard sits between the meeting link and Zoom. Each time you click a Zoom link it:
 
-1. Works out which job the meeting belongs to, using the link's domain or a list of meeting IDs it has learned.
+1. Works out which job the meeting belongs to: a meeting you already assigned, then **the job whose calendar contains that meeting ID** (works even when a third party created the meeting), then the link's domain if you set one. If nothing matches, it asks once.
 2. **Switches the Zoom app to that job's account automatically** (Zoom's own *Switch account* menu, driven with Windows' built-in OCR). If the account is already active, it does nothing.
 3. Sends the link to **that job's Fathom** when you run one Fathom profile per job.
 4. If the switch can't happen (you're in another meeting, Zoom changed its menu), it falls back to a large colored screen: **"This meeting belongs to JOB B — make sure Zoom is signed in as you@job-b.com"**, and joins only after you click **Join**.
@@ -42,7 +42,8 @@ Next, edit `%APPDATA%\zoom-account-guard\config.json`:
 }
 ```
 
-- **domains**: Some companies use vanity Zoom URLs (`acme.zoom.us`). Where they do, a single domain covers every meeting from that company.
+- **Calendars (recommended)**: create `%APPDATA%\zoom-account-guard\calendars.json` with one private iCal URL per account name: `{ "Job A": "https://calendar.google.com/calendar/ical/.../private-.../basic.ics" }`. In Google Calendar: *Settings → (your calendar) → Integrate calendar → Secret address in iCal format*. These URLs are secrets, which is why they live outside `config.json`. The guard looks up the meeting ID in each feed when you click, and falls back to the last downloaded copy if you're offline.
+- **domains**: Only for domains that belong to a single job. A domain usually identifies who *created* the meeting (an agency, a client), not which job you're attending for, so calendars are more reliable. Some companies use vanity Zoom URLs (`acme.zoom.us`). Where they do, a single domain covers every meeting from that company.
 - **meetingIds**: These cover recurring meetings on plain `zoom.us` links. You rarely need to type them, because the "Remember this meeting" box fills them in for you.
 - **email**: the Zoom account to switch to. Both accounts must be signed in under Zoom's profile menu → *Switch account* (use *Add account* once).
 - **autoSwitch**: `false` turns automatic switching off and always shows the reminder screen instead.

@@ -51,6 +51,41 @@ function Find-Account($cfg, $info) {
     $null
 }
 
+# Calendar lookup: each account may have a private iCal feed (Google Calendar ->
+# Settings -> "Secret address in iCal format"). The meeting belongs to the account
+# whose calendar contains its ID. Feeds live in calendars.json, next to config.json,
+# because the secret URLs are credentials and must not be copied around with the config.
+$CalendarsPath = Join-Path $DataDir 'calendars.json'
+$CacheDir = Join-Path $env:LOCALAPPDATA 'zoom-account-guard\cache'
+
+function Get-CalendarText([string]$name, [string]$url) {
+    New-Item -ItemType Directory -Force $CacheDir | Out-Null
+    $file = Join-Path $CacheDir (($name -replace '[^\w-]', '_') + '.ics')
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing -TimeoutSec 8
+    } catch { Write-Log "calendar ${name}: download failed, using cache ($($_.Exception.Message))" }
+    if (Test-Path $file) { Get-Content $file -Raw -Encoding UTF8 }
+}
+
+function Find-ByCalendar($cfg, $info) {
+    if (-not $info.Id -or -not (Test-Path $CalendarsPath)) { return $null }
+    $feeds = Get-Content $CalendarsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $hits = @()
+    foreach ($a in $cfg.accounts) {
+        $url = [string]$feeds.($a.name)
+        if (-not $url) { continue }
+        $text = Get-CalendarText $a.name $url
+        if (-not $text) { continue }
+        # iCal folds long lines and invites write IDs as "858 9337 5827": compare digits only.
+        $flat = ($text -replace "\r?\n[ \t]", '') -replace '[  ]', ''
+        if ($flat.Contains($info.Id)) { $hits += $a }
+    }
+    Write-Log ("calendar match: {0}" -f (($hits | ForEach-Object name) -join ','))
+    if ($hits.Count -eq 1) { return $hits[0] }
+    $null
+}
+
 function New-Form([string]$title) {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = $title; $f.TopMost = $true; $f.StartPosition = 'CenterScreen'
@@ -188,6 +223,7 @@ try {
     if (-not $info.Id) { Invoke-Next $cfg $Uri; exit 0 }
 
     $acct = Find-Account $cfg $info
+    if (-not $acct) { $acct = Find-ByCalendar $cfg $info }
     if (-not $acct) { $acct = Show-Unknown $cfg $info $s }
     if (-not $acct) { Write-Log 'cancelled'; exit 0 }
 
