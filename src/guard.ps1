@@ -1,4 +1,4 @@
-# Zoom Account Guard - runs every time a zoommtg:// / zoomus:// link is opened.
+﻿# Zoom Account Guard - runs every time a zoommtg:// / zoomus:// link is opened.
 # Decides which job/account the meeting belongs to, shows a reminder, then
 # hands the link to the handler that was registered before (Zoom, Fathom, ...).
 param([string]$Uri)
@@ -17,9 +17,11 @@ function Write-Log([string]$msg) {
 
 $T = @{
     en = @{ title='Zoom Account Guard'; known='This meeting belongs to'; check='Make sure Zoom is signed in as'; join='Join'; cancel='Cancel';
-            unknown='Which account is this meeting for?'; remember='Remember this meeting'; meeting='Meeting' }
-    pt = @{ title='Zoom Account Guard'; known='Esta reuniao e do'; check='Confira se o Zoom esta na conta'; join='Entrar'; cancel='Cancelar';
-            unknown='De qual conta e esta reuniao?'; remember='Lembrar desta reuniao'; meeting='Reuniao' }
+            unknown='Which account is this meeting for?'; remember='Remember this meeting'; meeting='Meeting';
+            switching='Switching Zoom to'; switchFailed='could not switch automatically'; inMeeting='you are in a meeting, not switched' }
+    pt = @{ title='Zoom Account Guard'; known='Esta reunião é do'; check='Confira se o Zoom está na conta'; join='Entrar'; cancel='Cancelar';
+            unknown='De qual conta é esta reunião?'; remember='Lembrar desta reunião'; meeting='Reunião';
+            switching='Trocando o Zoom para'; switchFailed='não consegui trocar sozinho'; inMeeting='você está em reunião, não troquei' }
 }
 
 function Read-Config {
@@ -74,8 +76,9 @@ function New-Button($text, $x, $w, $result) {
 }
 
 # Known meeting: big colored reminder, Join / Cancel.
-function Show-Known($cfg, $acct, $info, $s) {
+function Show-Known($cfg, $acct, $info, $s, [string]$warning = '') {
     $f = New-Form $s.title
+    if ($warning) { $f.Text = "$($s.title) - $warning" }
     $color = try { [System.Drawing.ColorTranslator]::FromHtml($acct.color) } catch { [System.Drawing.Color]::SteelBlue }
     $f.BackColor = $color
     $fore = if ($color.GetBrightness() -gt 0.6) { [System.Drawing.Color]::Black } else { [System.Drawing.Color]::White }
@@ -120,7 +123,45 @@ function Show-Unknown($cfg, $info, $s) {
     $script:picked
 }
 
-function Invoke-Next($cfg, [string]$u) {
+# Small always-on-top banner shown while the account is being switched.
+function Show-Banner($acct, [string]$text) {
+    $f = New-Object System.Windows.Forms.Form
+    $f.FormBorderStyle = 'None'; $f.TopMost = $true; $f.ShowInTaskbar = $false; $f.StartPosition = 'Manual'
+    $f.Size = New-Object System.Drawing.Size(420, 70)
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $f.Location = New-Object System.Drawing.Point(($wa.Right - 440), ($wa.Bottom - 90))
+    try { $f.BackColor = [System.Drawing.ColorTranslator]::FromHtml($acct.color) } catch { $f.BackColor = [System.Drawing.Color]::SteelBlue }
+    $l = New-Label $text 0 12 $true; $l.SetBounds(10, 10, 400, 50); $l.ForeColor = [System.Drawing.Color]::White
+    $f.Controls.Add($l); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    $f
+}
+
+# Runs switch-zoom-account.ps1 in Windows PowerShell 5.1 (needs WinRT OCR).
+function Invoke-Switch($acct) {
+    $script = Join-Path $PSScriptRoot 'switch-zoom-account.ps1'
+    $out = & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script -Email $acct.email 2>&1 | Out-String
+    $out = $out.Trim(); Write-Log "switch $($acct.email): $out"
+    $out
+}
+
+function Get-FathomExe {
+    $root = Join-Path $env:LOCALAPPDATA 'FathomVideo'
+    $app = Get-ChildItem $root -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
+        Sort-Object { [version]($_.Name -replace '^app-', '') } -Descending | Select-Object -First 1
+    if ($app) { Join-Path $app.FullName 'Fathom.exe' }
+}
+
+function Invoke-Next($cfg, [string]$u, $acct = $null) {
+    # Account with its own Fathom profile: hand the link to that Fathom instance.
+    if ($acct -and $acct.fathomUserDataDir) {
+        $exe = Get-FathomExe
+        if ($exe) {
+            $dir = [Environment]::ExpandEnvironmentVariables([string]$acct.fathomUserDataDir)
+            Write-Log "launch fathom profile: $dir"
+            Start-Process -FilePath $exe -ArgumentList "--user-data-dir=`"$dir`"", "`"$u`""
+            return
+        }
+    }
     $cmd = [string]$cfg.nextHandler
     if (-not $cmd) { $cmd = '"' + (Join-Path $env:APPDATA 'Zoom\bin\Zoom.exe') + '" --url="%1"' }
     if ($cmd -match '^\s*"([^"]+)"\s*(.*)$') { $exe = $Matches[1]; $argStr = $Matches[2] }
@@ -136,17 +177,32 @@ try {
     $info = Get-MeetingInfo $Uri
     Write-Log ("open host={0} id={1}" -f $info.Host, $info.Id)
 
+    # fathom:// links (start recording from Fathom's calendar/notifications): pick the Fathom.
+    if ($Uri -match '^fathom:') {
+        $acct = Show-Unknown $cfg ([pscustomobject]@{ Host = 'Fathom'; Id = '' }) $s
+        if ($acct) { Invoke-Next $cfg $Uri $acct } else { Write-Log 'cancelled' }
+        exit 0
+    }
+
     # Links without a meeting (e.g. plain "open Zoom") pass straight through.
     if (-not $info.Id) { Invoke-Next $cfg $Uri; exit 0 }
 
     $acct = Find-Account $cfg $info
-    if ($acct) { $ok = Show-Known $cfg $acct $info $s }
-    else {
-        $acct = Show-Unknown $cfg $info $s
-        $ok = [bool]$acct
-        if ($ok) { $ok = Show-Known $cfg $acct $info $s }
+    if (-not $acct) { $acct = Show-Unknown $cfg $info $s }
+    if (-not $acct) { Write-Log 'cancelled'; exit 0 }
+
+    $ok = $false
+    if ($cfg.autoSwitch -and $acct.email) {
+        $banner = Show-Banner $acct ("{0} {1}..." -f $s.switching, $acct.name)
+        $r = Invoke-Switch $acct
+        $banner.Close()
+        if ($r -match 'switched|already-active') { $ok = $true }
+        elseif ($r -match 'in-meeting') { $ok = Show-Known $cfg $acct $info $s $s.inMeeting }
+        else { $ok = Show-Known $cfg $acct $info $s $s.switchFailed }
+    } else {
+        $ok = Show-Known $cfg $acct $info $s
     }
-    if ($ok) { Invoke-Next $cfg $Uri } else { Write-Log 'cancelled' }
+    if ($ok) { Invoke-Next $cfg $Uri $acct } else { Write-Log 'cancelled' }
 } catch {
     Write-Log "error: $_"
     [System.Windows.Forms.MessageBox]::Show("Zoom Account Guard: $_", 'Zoom Account Guard') | Out-Null

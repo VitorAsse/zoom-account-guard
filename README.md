@@ -7,8 +7,9 @@
 Zoom Account Guard sits between the meeting link and Zoom. Each time you click a Zoom link it:
 
 1. Works out which job the meeting belongs to, using the link's domain or a list of meeting IDs it has learned.
-2. Shows a large colored screen, such as **"This meeting belongs to JOB B — make sure Zoom is signed in as you@job-b.com"**.
-3. Opens the meeting only after you click **Join**.
+2. **Switches the Zoom app to that job's account automatically** (Zoom's own *Switch account* menu, driven with Windows' built-in OCR). If the account is already active, it does nothing.
+3. Sends the link to **that job's Fathom** when you run one Fathom profile per job.
+4. If the switch can't happen (you're in another meeting, Zoom changed its menu), it falls back to a large colored screen: **"This meeting belongs to JOB B — make sure Zoom is signed in as you@job-b.com"**, and joins only after you click **Join**.
 
 When a meeting is new to it, the guard asks **"Which account is this meeting for?"** and can remember your answer for next time, so it gets smarter as you use it.
 
@@ -21,6 +22,7 @@ git clone https://github.com/VitorAsse/zoom-account-guard
 cd zoom-account-guard
 powershell -ExecutionPolicy Bypass -File .\install.ps1            # English UI
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Language pt  # Portuguese UI
+# add -HandleFathom to also route fathom:// links (asks which job's Fathom to use)
 ```
 
 Next, edit `%APPDATA%\zoom-account-guard\config.json`:
@@ -32,14 +34,19 @@ Next, edit `%APPDATA%\zoom-account-guard\config.json`:
     { "name": "Job A", "email": "me@company-a.com", "color": "#2D8CFF",
       "domains": ["company-a.zoom.us"], "meetingIds": [] },
     { "name": "Job B", "email": "me@company-b.com", "color": "#F26B3A",
-      "domains": [], "meetingIds": ["81234567890"] }
+      "domains": [], "meetingIds": ["81234567890"],
+      "fathomUserDataDir": "%LOCALAPPDATA%\\FathomProfiles\\job-b" }
   ],
+  "autoSwitch": true,
   "nextHandler": "\"C:\\Users\\you\\AppData\\Roaming\\Zoom\\bin\\Zoom.exe\" --url=\"%1\""
 }
 ```
 
 - **domains**: Some companies use vanity Zoom URLs (`acme.zoom.us`). Where they do, a single domain covers every meeting from that company.
 - **meetingIds**: These cover recurring meetings on plain `zoom.us` links. You rarely need to type them, because the "Remember this meeting" box fills them in for you.
+- **email**: the Zoom account to switch to. Both accounts must be signed in under Zoom's profile menu → *Switch account* (use *Add account* once).
+- **autoSwitch**: `false` turns automatic switching off and always shows the reminder screen instead.
+- **fathomUserDataDir** (optional): one Fathom per job. Fathom is an Electron app, so `Fathom.exe --user-data-dir="<folder>"` runs a second, independent Fathom signed in to another account. Each Zoom link is handed to the Fathom of the job it belongs to, so the right notetaker records the call. Leave it empty if you use a single Fathom.
 - **nextHandler**: The program that used to open Zoom links. The installer fills this in. If a recorder such as Fathom was registered as the handler, it keeps working.
 
 ## Uninstall
@@ -50,8 +57,12 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## FAQ
 
-**Does it switch the Zoom account for me?**
-Not yet. Zoom has no supported way for another program to switch the signed-in account, so for now the guard makes sure you look before you join. To switch, use Zoom's profile menu → *Switch account*. If you stay signed in to both accounts there, switching takes one click. Automatic switching is on the roadmap.
+**How does the automatic switch work?**
+Zoom has no API for switching accounts, so the guard opens Zoom's profile menu, reads it with the OCR built into Windows, and clicks *Switch account* and then your e-mail. It takes 3–8 seconds and never switches while you're in a meeting. If your Zoom window is laid out differently, adjust `-AvatarOffsetRight`/`-AvatarOffsetTop` in `switch-zoom-account.ps1`. You can test it on its own:
+`powershell -File %LOCALAPPDATA%\zoom-account-guard\switch-zoom-account.ps1 -Email you@job-b.com`
+
+**What about Google Meet?**
+Meet runs in the browser, so use one Chrome profile per job. If you start Fathom recordings from `fathom://` links, install with `-HandleFathom` and the guard asks which job's Fathom should take them.
 
 **The guard stopped showing up.**
 Zoom, or a tool such as Fathom, re-registered itself during an update. Run `install.ps1` again. Your config is kept.

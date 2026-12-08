@@ -1,12 +1,12 @@
 # Installs Zoom Account Guard for the current Windows user (no admin needed).
 # Run again after Zoom/Fathom/etc. updates if the guard stops appearing.
-param([ValidateSet('en','pt')][string]$Language = 'en')
+param([ValidateSet('en','pt')][string]$Language = 'en', [switch]$HandleFathom)
 $ErrorActionPreference = 'Stop'
 
 $AppDir  = Join-Path $env:LOCALAPPDATA 'zoom-account-guard'
 $DataDir = Join-Path $env:APPDATA 'zoom-account-guard'
 $Config  = Join-Path $DataDir 'config.json'
-$Schemes = 'zoommtg', 'zoomus'
+$Schemes = @('zoommtg', 'zoomus') + $(if ($HandleFathom) { 'fathom' })
 
 New-Item -ItemType Directory -Force $AppDir, $DataDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'src\*') $AppDir -Force
@@ -21,13 +21,19 @@ if (Test-Path $Config) {
 } else {
     $cfg = Get-Content (Join-Path $PSScriptRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $cfg.language = $Language
-    foreach ($a in $cfg.accounts) { $a.domains = @(); $a.meetingIds = @(); $a.email = '' }
+    foreach ($a in $cfg.accounts) { $a.domains = @(); $a.meetingIds = @(); $a.email = ''; $a.fathomUserDataDir = '' }
 }
 if ($current -and $current -notmatch 'zoom-account-guard') { $cfg.nextHandler = $current }
 if (-not $cfg.nextHandler) {
     $zoom = Join-Path $env:APPDATA 'Zoom\bin\Zoom.exe'
     if (-not (Test-Path $zoom)) { $zoom = 'C:\Program Files\Zoom\bin\Zoom.exe' }
     $cfg.nextHandler = '"' + $zoom + '" --url="%1"'
+}
+# Per-scheme previous handlers, so uninstall can give each one back.
+if (-not $cfg.PSObject.Properties['previousHandlers']) { $cfg | Add-Member previousHandlers ([pscustomobject]@{}) }
+foreach ($s in $Schemes) {
+    $prev = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\$s\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+    if ($prev -and $prev -notmatch 'zoom-account-guard') { $cfg.previousHandlers | Add-Member $s $prev -Force }
 }
 $cfg | ConvertTo-Json -Depth 6 | Set-Content $Config -Encoding UTF8
 
