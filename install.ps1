@@ -21,7 +21,7 @@ if (Test-Path $Config) {
 } else {
     $cfg = Get-Content (Join-Path $PSScriptRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $cfg.language = $Language
-    foreach ($a in $cfg.accounts) { $a.domains = @(); $a.meetingIds = @(); $a.email = ''; $a.fathomUserDataDir = '' }
+    foreach ($a in $cfg.accounts) { $a.domains = @(); $a.meetingIds = @(); $a.email = ''; $a.fathomUserDataDir = ''; $a.sources = @() }
 }
 if ($current -and $current -notmatch 'zoom-account-guard') { $cfg.nextHandler = $current }
 if (-not $cfg.nextHandler) {
@@ -44,6 +44,11 @@ foreach ($s in $Schemes) {
     Set-ItemProperty $k 'URL Protocol' ''
     Set-ItemProperty "$k\shell\open\command" '(default)' $ourCmd
 }
+
+# Focus watcher: remembers which window you clicked a link in. Starts with Windows.
+$watcher = 'wscript.exe "' + (Join-Path $AppDir 'start-watcher.vbs') + '"'
+Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'ZoomAccountGuardWatcher' $watcher
+Start-Process wscript.exe -ArgumentList ('"' + (Join-Path $AppDir 'start-watcher.vbs') + '"')
 
 Write-Host "Installed. Links now go through the guard, then to:"
 Write-Host "  $($cfg.nextHandler)"

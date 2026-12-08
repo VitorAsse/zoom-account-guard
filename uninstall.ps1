@@ -12,5 +12,7 @@ foreach ($s in 'zoommtg', 'zoomus', 'fathom') {
     Set-ItemProperty $k '(default)' $prev
     Write-Host "$s -> $prev"
 }
+Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'ZoomAccountGuardWatcher' -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "name='powershell.exe'" | Where-Object { $_.CommandLine -match 'focus-watcher' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Remove-Item (Join-Path $env:LOCALAPPDATA 'zoom-account-guard') -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "Uninstalled. Your config was kept in $Config (delete it if you want)."

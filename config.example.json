@@ -9,7 +9,11 @@
         "company-a.zoom.us"
       ],
       "meetingIds": [],
-      "fathomUserDataDir": ""
+      "fathomUserDataDir": "",
+      "sources": [
+        "chrome-profile:Job A",
+        "slack:Company A"
+      ]
     },
     {
       "name": "Job B",
@@ -21,7 +25,12 @@
       "meetingIds": [
         "81234567890"
       ],
-      "fathomUserDataDir": "%LOCALAPPDATA%\\FathomProfiles\\job-b"
+      "fathomUserDataDir": "%LOCALAPPDATA%\\FathomProfiles\\job-b",
+      "sources": [
+        "chrome-profile:Job B",
+        "slack:Company B",
+        "fastmail"
+      ]
     }
   ],
   "nextHandler": "",

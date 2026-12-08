@@ -1,8 +1,9 @@
 ﻿# Zoom Account Guard - runs every time a zoommtg:// / zoomus:// link is opened.
 # Decides which job/account the meeting belongs to, shows a reminder, then
 # hands the link to the handler that was registered before (Zoom, Fathom, ...).
-param([string]$Uri)
+param([string]$Uri, [switch]$WhoAmI)   # -WhoAmI: only print which account the click source points to
 
+$Started = Get-Date
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -46,6 +47,77 @@ function Find-Account($cfg, $info) {
     foreach ($a in $cfg.accounts) {
         foreach ($d in @($a.domains)) {
             if ($d -and ($info.Host -eq $d.ToLower() -or $info.Host.EndsWith('.' + $d.ToLower()))) { return $a }
+        }
+    }
+    $null
+}
+
+# Click source: focus-watcher.ps1 logs the windows you had in front. The window you
+# clicked the link in tells the job: a Chrome profile ("Vitor (JoinBrands)"), a Slack
+# workspace ("... - Noble - Slack"), or any other app. Rules live in account.sources:
+#   "chrome-profile:JoinBrands"  "slack:Noble"  "<process>:<text in window title>"
+$FocusLog = Join-Path $env:LOCALAPPDATA 'zoom-account-guard\focus.log'
+$Browsers = 'chrome', 'msedge', 'brave', 'firefox', 'vivaldi', 'opera'
+
+function Get-ChromeProfile([long]$hwnd) {
+    try {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        $A = [Windows.Automation.AutomationElement]
+        $w = $A::FromHandle([IntPtr]$hwnd)
+        $cond = New-Object Windows.Automation.PropertyCondition($A::ClassNameProperty, 'AvatarToolbarButton')
+        # Chrome builds its accessibility tree lazily: the first query can come back partial.
+        $b = $null
+        for ($i = 0; $i -lt 8 -and -not $b; $i++) {
+            $b = $w.FindFirst('Descendants', $cond)
+            if (-not $b) { Start-Sleep -Milliseconds 250 }
+        }
+        if ($b -and $b.Current.Name -match '\(([^)]+)\)\s*$') { return $Matches[1] }
+        if ($b) { return $b.Current.Name }
+    } catch { Write-Log "profile lookup failed: $_" }
+    ''
+}
+
+function Get-ClickSource([datetime]$started) {
+    if (-not (Test-Path $FocusLog)) { Write-Log 'focus watcher log missing'; return $null }
+    $entries = @(Get-Content $FocusLog -Encoding UTF8 | ForEach-Object {
+        $p = $_ -split "`t", 4
+        if ($p.Count -eq 4) { [pscustomobject]@{ Time = [datetime]::Parse($p[0]).ToUniversalTime(); Hwnd = [long]$p[1]; Proc = $p[2]; Title = $p[3] } }
+    } | Where-Object { $_.Time -le $started.ToUniversalTime().AddSeconds(1) })
+    $entries = @($entries | Where-Object { $_.Proc -notin 'zoom', 'wscript', 'powershell', 'fathom' })
+    if (-not $entries) { return $null }
+
+    # The meeting page ("Launch Meeting - Zoom") in the browser marks the moment of the click.
+    $zi = -1
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        $e = $entries[$i]
+        if ($e.Proc -in $Browsers -and $e.Title -match '(?i) - Zoom( - |$)|zoom\.us/') { $zi = $i; break }
+    }
+    if ($zi -lt 0) { $src = $entries[-1] }
+    else {
+        # Start of the run of entries for that browser window = when it came to the front.
+        $j = $zi; while ($j -gt 0 -and $entries[$j - 1].Hwnd -eq $entries[$zi].Hwnd) { $j-- }
+        $broughtUp = ($entries[$zi].Time - $entries[$j].Time).TotalSeconds -lt 2.5
+        # Window jumped to the front together with the Zoom page: another app (Slack...) opened the link.
+        if ($broughtUp -and $j -gt 0) { $src = $entries[$j - 1] } else { $src = $entries[$zi] }
+    }
+    $ctx = [pscustomobject]@{ Proc = $src.Proc; Title = $src.Title; Profile = ''; Workspace = '' }
+    if ($src.Proc -in $Browsers) { $ctx.Profile = Get-ChromeProfile $src.Hwnd }
+    if ($src.Proc -eq 'slack') { $seg = $src.Title -split ' - '; if ($seg.Count -ge 3) { $ctx.Workspace = $seg[-2].Trim() } }
+    Write-Log ("source: {0} profile='{1}' workspace='{2}'" -f $ctx.Proc, $ctx.Profile, $ctx.Workspace)
+    $ctx
+}
+
+function Find-BySource($cfg, $ctx) {
+    if (-not $ctx) { return $null }
+    foreach ($a in $cfg.accounts) {
+        foreach ($rule in @($a.sources)) {
+            if (-not $rule) { continue }
+            $kind, $text = ([string]$rule) -split ':', 2
+            switch ($kind.ToLower()) {
+                'chrome-profile' { if ($ctx.Profile -and $ctx.Profile -eq $text) { return $a } }
+                'slack'          { if ($ctx.Workspace -and $ctx.Workspace -eq $text) { return $a } }
+                default          { if ($ctx.Proc -eq $kind.ToLower() -and (-not $text -or $ctx.Title -like "*$text*")) { return $a } }
+            }
         }
     }
     $null
@@ -206,15 +278,25 @@ function Invoke-Next($cfg, [string]$u, $acct = $null) {
     Start-Process -FilePath $exe -ArgumentList $argStr
 }
 
+# Make sure the focus watcher runs (a mutex keeps it to one instance).
+try { Start-Process wscript.exe -ArgumentList ('"' + (Join-Path $PSScriptRoot 'start-watcher.vbs') + '"') } catch {}
+
 try {
     $cfg = Read-Config
     $s = $T[[string]$cfg.language]; if (-not $s) { $s = $T.en }
     $info = Get-MeetingInfo $Uri
     Write-Log ("open host={0} id={1}" -f $info.Host, $info.Id)
 
+    if ($WhoAmI) {
+        $ctx = Get-ClickSource $Started; $a = Find-BySource $cfg $ctx
+        Write-Output ("{0} | {1} | profile={2} | workspace={3} -> {4}" -f $ctx.Proc, $ctx.Title, $ctx.Profile, $ctx.Workspace, $(if ($a) { $a.name } else { '(perguntaria)' }))
+        exit 0
+    }
+
     # fathom:// links (start recording from Fathom's calendar/notifications): pick the Fathom.
     if ($Uri -match '^fathom:') {
-        $acct = Show-Unknown $cfg ([pscustomobject]@{ Host = 'Fathom'; Id = '' }) $s
+        $acct = Find-BySource $cfg (Get-ClickSource $Started)
+        if (-not $acct) { $acct = Show-Unknown $cfg ([pscustomobject]@{ Host = 'Fathom'; Id = '' }) $s }
         if ($acct) { Invoke-Next $cfg $Uri $acct } else { Write-Log 'cancelled' }
         exit 0
     }
@@ -222,7 +304,10 @@ try {
     # Links without a meeting (e.g. plain "open Zoom") pass straight through.
     if (-not $info.Id) { Invoke-Next $cfg $Uri; exit 0 }
 
-    $acct = Find-Account $cfg $info
+    $acct = $null
+    if ($info.Id) { $acct = $cfg.accounts | Where-Object { @($_.meetingIds) -contains $info.Id } | Select-Object -First 1 }
+    if (-not $acct) { $acct = Find-BySource $cfg (Get-ClickSource $Started) }
+    if (-not $acct) { $acct = Find-Account $cfg $info }
     if (-not $acct) { $acct = Find-ByCalendar $cfg $info }
     if (-not $acct) { $acct = Show-Unknown $cfg $info $s }
     if (-not $acct) { Write-Log 'cancelled'; exit 0 }
